@@ -133,5 +133,31 @@ class ReportTests(unittest.TestCase):
             self.assertTrue(pdf.read_bytes().startswith(b'%PDF'))
 
 
+    def test_direct_and_scenario_can_coexist(self):
+        d = fixture()
+        q = copy.deepcopy(d['questions'][0]); q['id'] = 'Q02'
+        q['rewrite'] = {'format': 'direct', 'keywords': ['锁对象', '<script>bad</script>'],
+                        'answer': '直接说明锁对象与可见性。'}
+        d['questions'].append(q); validate(d)
+        md = render_markdown(d)
+        direct = md.split('<a id="q02"></a>', 1)[1]
+        self.assertIn('#### 实现思路关键词', direct)
+        self.assertIn('#### 参考答案', direct)
+        self.assertNotIn('#### 数据', direct)
+        self.assertNotIn('#### 机制', direct)
+        self.assertIn('#### 数据', md.split('<a id="q02"></a>', 1)[0])
+        self.assertIn(q['rewrite']['answer'], direct)
+
+    def test_invalid_direct_and_unknown_formats_rejected(self):
+        cases = [
+            {'format': 'direct', 'keywords': [], 'answer': 'answer'},
+            {'format': 'direct', 'keywords': ['key'], 'answer': ''},
+            {'format': 'direct', 'keywords': ['key'], 'answer': 'answer', 'data': {}},
+            {'format': 'typo', 'keywords': ['key'], 'answer': 'answer'}]
+        for rewrite in cases:
+            d = fixture(); d['questions'][0]['rewrite'] = rewrite
+            with self.assertRaises(ValueError): validate(d)
+
+
 if __name__ == '__main__':
     unittest.main()

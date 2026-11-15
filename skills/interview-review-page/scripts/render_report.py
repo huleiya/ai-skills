@@ -63,6 +63,50 @@ def seconds(value, label):
     return int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
 
 
+def rewrite_format(r):
+    # Missing format is legacy four-step input, never a classification heuristic.
+    return r.get("format", "scenario")
+
+
+def validate_rewrite(r, ident):
+    if not isinstance(r, dict):
+        raise ValueError(f"{ident}: rewrite must be an object")
+    mode = rewrite_format(r)
+    if mode == "direct":
+        strings(r.get("keywords"), f"{ident}.rewrite.keywords")
+        if not r["keywords"]:
+            raise ValueError(f"{ident}: at least one keyword is required")
+        text(r.get("answer"), f"{ident}.rewrite.answer")
+        if any(k in r for k in ("conclusion", "mechanism", "tradeoffs", "data")):
+            raise ValueError(f"{ident}: direct answers must not carry four-step fields")
+    elif mode == "scenario":
+        if "keywords" in r or "answer" in r:
+            raise ValueError(f"{ident}: scenario answers must not carry direct fields")
+        for _, key in STEPS:
+            text(r.get(key), f"{ident}.rewrite.{key}")
+        ds = r.get("data")
+        if not isinstance(ds, dict) or ds.get("status") not in DATA_STATES:
+            raise ValueError(f"{ident}: invalid data evidence status")
+        text(ds.get("text"), f"{ident}.rewrite.data.text")
+        strings(ds.get("needed", []), f"{ident}.data.needed")
+    else:
+        raise ValueError(f"{ident}: unsupported rewrite format: {mode}")
+
+
+def rewrite_markdown(r):
+    if rewrite_format(r) == "direct":
+        return ["#### 实现思路关键词", "", " → ".join(md_plain(x) for x in r["keywords"]), "",
+                "#### 参考答案", "", r["answer"], ""]
+    lines = []
+    for label, key in STEPS:
+        lines += ["#### " + label, "", r[key], ""]
+    ds = r["data"]
+    lines += ["#### 数据", "", f"数据状态：**{ds['status']}**", "", ds["text"], ""]
+    if ds.get("needed"):
+        lines += ["需补充："] + ["- " + x for x in ds["needed"]] + [""]
+    return lines
+
+
 def validate(data):
     if not isinstance(data, dict):
         raise ValueError("Report must be a JSON object")
@@ -155,16 +199,8 @@ def validate(data):
                 raise ValueError(f"{ident}: evidence must be an object")
             text(ev.get("locator"), f"{ident}.evidence.locator")
             text(ev.get("quote"), f"{ident}.evidence.quote")
-        r = q.get("rewrite")
-        if not isinstance(r, dict):
-            raise ValueError(f"{ident}: four-step rewrite is required")
-        for _, key in STEPS:
-            text(r.get(key), f"{ident}.rewrite.{key}")
-        ds = r.get("data")
-        if not isinstance(ds, dict) or ds.get("status") not in DATA_STATES:
-            raise ValueError(f"{ident}: invalid data evidence status")
-        text(ds.get("text"), f"{ident}.rewrite.data.text")
-        strings(ds.get("needed", []), f"{ident}.data.needed")
+        validate_rewrite(q.get("rewrite"), ident)
+        strings(q.get("supporting_notes", []), f"{ident}.supporting_notes")
         followups = q.get("followups")
         if not isinstance(followups, list) or len(followups) < 2:
             raise ValueError(f"{ident}: at least two followups are required")
@@ -230,17 +266,16 @@ def render_markdown(d):
         lines += ["### 点评与依据", "", a["reason"], ""]
         for ev in a["evidence"]:
             lines += ["原话定位：" + md_plain(ev["locator"]), "", fenced(ev["quote"]), ""]
-        lines += ["### 更好的答法（速记）", "", q["better_answer"], "", "### 详细优化回答", ""]
-        for label, key in STEPS:
-            lines += ["#### " + label, "", r[key], ""]
-        ds = r["data"]
-        lines += ["#### 数据", "", f"数据状态：**{ds['status']}**", "", ds["text"], ""]
-        if ds.get("needed"):
-            lines += ["需补充："] + ["- " + x for x in ds["needed"]] + [""]
+        if rewrite_format(r) == "scenario":
+            lines += ["### 更好的答法（速记）", "", q["better_answer"], ""]
+        lines += ["### 详细优化回答", ""]
+        lines += rewrite_markdown(r)
         lines += ["### 追问准备", ""]
         for fu in q["followups"]:
             lines += ["**" + md_plain(fu["question"]) + "**", "", fu["approach"], ""]
         lines += ["### 练习任务", "", f"- 优先级：{p['priority']}", f"- 动作：{p['action']}", f"- 完成标准：{p['done_when']}", ""]
+        if q.get("supporting_notes"):
+            lines += ["### 补充依据与核验事项", ""] + ["- " + x for x in q["supporting_notes"]] + [""]
         if q.get("verification"):
             lines += ["### 核验记录", ""]
             for v in q["verification"]:
